@@ -759,6 +759,32 @@ to a category account.
 KZO only. UMBER has its own `Category = Transfer` handling in the standard-journal branch;
 KZP, KZDW and S5 keep the plain single-line reclass behavior.
 
+### KZO TH: Expense and Journal post from `Transfer from` / `Transfer to` (from 23 Nov 2026)
+
+From 23 Nov 2026 the TH COY sheet fills `Transfer from` and `Transfer to` on Expense and
+Journal rows too. On those rows the two columns replace `If Journal/Expense method: Another
+records` (W) and `Sub Category`. Rule agreed with the TH team on 2026-12-02:
+
+| row | Debit | Credit |
+|---|---|---|
+| Expense | `Transfer to` | `Transfer from` |
+| Journal, negative `USD - QBO` (withdrawal) | `Transfer from` | `Transfer to` |
+| Journal, positive `USD - QBO` (deposit) | `Transfer to` | `Transfer from` |
+
+In the Transform tabs: Expense `Account (Cr)` = `Transfer from`, `Expense Account (Dr)` =
+`Transfer to`. A Journal row's two lines use `Transfer from` and `Transfer to`, with the same
+signs as before.
+
+The new rule applies only when all of these are true. Otherwise the row uses the old accounts
+(W and `Sub Category`; an Expense still credits `Transfer from` first when it is filled):
+
+- client name is exactly `KZO` (not `KZO Sports`)
+- control row `Country` is `TH`
+- row `Date` is 23 Nov 2026 or later (`KZO_TH_TRANSFER_COLS_START` in `src/logic/transformer.py`)
+- both `Transfer from` and `Transfer to` are filled
+
+Reclass and Transfer rows are unchanged.
+
 ### KZDW COY filter (DPP only)
 
 KZDW posts only rows whose `COY` is listed in `run_ingestion.py`:
