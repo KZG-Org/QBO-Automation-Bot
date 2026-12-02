@@ -194,9 +194,10 @@ def _is_kzdw_case(client_name: str = "") -> bool:
 # KZO TH only (agreed with the TH team on 2026-12-02): from 23 Nov 2026 the TH COY sheet fills
 # 'Transfer from' and 'Transfer to' on Expense and Journal rows, and those two columns replace
 # W ('If Journal/Expense method: Another records') and Sub Category:
-#   Expense:                  Credit Transfer from, Debit Transfer to.
-#   Journal, negative amount: Debit Transfer from, Credit Transfer to.
-#   Journal, positive amount: Credit Transfer from, Debit Transfer to.
+#   Expense:            Credit Transfer from, Debit Transfer to.
+#   Journal, any sign:  Debit Transfer from, Credit Transfer to. Deposit: Debit Payment Gateway
+#                       (Transfer from) / Credit Deposit (Transfer to). Withdrawal: Debit
+#                       Withdrawal (Transfer from) / Credit Payment Gateway (Transfer to).
 # Other KZO countries, KZO Sports, older rows and rows with either column blank keep W and
 # Sub Category.
 KZO_TH_TRANSFER_COLS_START = pd.Timestamp("2026-11-23")
@@ -738,9 +739,8 @@ def process_journals(df: pd.DataFrame, start_no: int, qbo_mappings: Dict[str, di
 
             processed_std = pd.concat([neg_line, pos_line], ignore_index=True)
         else:
-            # KZO TH from 23 Nov 2026: Transfer from replaces Sub Category on this line and
-            # Transfer to replaces W on the other. The signs stay as they are, which gives the
-            # agreed rule (negative = Debit Transfer from, positive = Credit Transfer from).
+            # KZO TH from 23 Nov 2026: Transfer from is always the debit line and Transfer to
+            # always the credit line, whatever the sign of USD - QBO (or the Reclass flag).
             th_rows = _kzo_th_transfer_cols_rows(df_std, country, client_name)
 
             deb = df_std.copy()
@@ -752,6 +752,7 @@ def process_journals(df: pd.DataFrame, start_no: int, qbo_mappings: Dict[str, di
                 deb["Account"] = deb.get(COL_TYPE, "")
                 if th_rows.any():
                     deb["Account"] = np.where(th_rows, deb[COL_TR_FROM], deb["Account"])
+                    deb["Amount"] = np.where(th_rows, deb["Amount"].abs(), deb["Amount"])
             else:
                 deb = deb.rename(columns={COL_ITEM_DESC: "Memo", COL_BANK: "Account", COL_CO: "Location"})
                 # Fallback for old layouts where debit account sits in Type.
@@ -775,6 +776,7 @@ def process_journals(df: pd.DataFrame, start_no: int, qbo_mappings: Dict[str, di
                 cred["Account"] = cred.get(COL_ACC_CR, "")
                 if th_rows.any():
                     cred["Account"] = np.where(th_rows, cred[COL_TR_TO], cred["Account"])
+                    cred["Amount"] = np.where(th_rows, -cred["Amount"].abs(), cred["Amount"])
             else:
                 cred = cred.rename(columns={COL_ITEM_DESC: "Memo", COL_ACC_CR: "Account", COL_CO: "Location"})
             # Fill NA locations with raw CO value

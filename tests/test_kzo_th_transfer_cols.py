@@ -2,8 +2,9 @@
 
 Agreed with the TH team on 2026-12-02:
 - Expense: Credit Transfer from, Debit Transfer to.
-- Journal, negative amount (withdrawal): Debit Transfer from, Credit Transfer to.
-- Journal, positive amount (deposit): Credit Transfer from, Debit Transfer to.
+- Journal, any sign: Debit Transfer from, Credit Transfer to. Withdrawal example: Debit
+  Withdrawal / Credit Payment Gateway - TH. Deposit example (No 1129072): Debit Payment
+  Gateway - TH / Credit Deposit.
 
 Rows dated before 23 Nov 2026, other countries, other clients, and rows where either column is
 blank keep the old accounts: W ('If Journal/Expense method: Another records') and Sub Category.
@@ -40,8 +41,8 @@ def _journal_row(**overrides):
         "Reclass": "",
         "USD - QBO": 100.0,
         "If Journal/Expense Method": "99G Card 3 - 7474",
-        "QBO Transfer Fr": "Deposit",
-        "QBO Transfer To": "Payment Gateway - TH",
+        "QBO Transfer Fr": "Payment Gateway - TH",
+        "QBO Transfer To": "Deposit",
     }
     row.update(overrides)
     return row
@@ -79,17 +80,32 @@ def _debit_credit(result):
 
 
 class KzoThJournalTests(unittest.TestCase):
-    def test_positive_amount_credits_transfer_from_and_debits_transfer_to(self):
+    def test_deposit_debits_transfer_from_and_credits_transfer_to(self):
         result = _run([_journal_row(**{"USD - QBO": 100.0})])
 
         self.assertEqual(_debit_credit(result), ("Payment Gateway - TH", "Deposit"))
         self.assertTrue((result.journals["Remarks"] == "Ready to sync").all())
 
-    def test_negative_amount_debits_transfer_from_and_credits_transfer_to(self):
-        row = _journal_row(**{"USD - QBO": -100.0, "QBO Transfer Fr": "Withdrawal"})
+    def test_withdrawal_debits_transfer_from_and_credits_transfer_to(self):
+        row = _journal_row(**{
+            "USD - QBO": -100.0,
+            "QBO Transfer Fr": "Withdrawal",
+            "QBO Transfer To": "Payment Gateway - TH",
+        })
         result = _run([row])
 
         self.assertEqual(_debit_credit(result), ("Withdrawal", "Payment Gateway - TH"))
+
+    def test_amounts_are_the_absolute_value_on_both_lines(self):
+        for usd in (100.0, -100.0):
+            with self.subTest(usd=usd):
+                j = _run([_journal_row(**{"USD - QBO": usd})]).journals
+                self.assertEqual(sorted(j["Amount"].tolist()), [-100.0, 100.0])
+
+    def test_reclass_flag_does_not_change_the_sides(self):
+        result = _run([_journal_row(Reclass="Reclass")])
+
+        self.assertEqual(_debit_credit(result), ("Payment Gateway - TH", "Deposit"))
 
     def test_starts_on_23_nov_2026(self):
         result = _run([_journal_row(Date="2026-11-23")])

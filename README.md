@@ -768,12 +768,20 @@ records` (W) and `Sub Category`. Rule agreed with the TH team on 2026-12-02:
 | row | Debit | Credit |
 |---|---|---|
 | Expense | `Transfer to` | `Transfer from` |
-| Journal, negative `USD - QBO` (withdrawal) | `Transfer from` | `Transfer to` |
-| Journal, positive `USD - QBO` (deposit) | `Transfer to` | `Transfer from` |
+| Journal, any sign of `USD - QBO` | `Transfer from` | `Transfer to` |
+
+Journal examples (same as QBO journal KZO-JV1519):
+
+| row | `Transfer from` (Debit) | `Transfer to` (Credit) |
+|---|---|---|
+| Deposit | Payment Gateway - TH | Deposit |
+| Withdrawal | Withdrawal | Payment Gateway - TH |
+| Exchange loss | Payment Gateway - BR | Exchange Fees |
 
 In the Transform tabs: Expense `Account (Cr)` = `Transfer from`, `Expense Account (Dr)` =
-`Transfer to`. A Journal row's two lines use `Transfer from` and `Transfer to`, with the same
-signs as before.
+`Transfer to`. A Journal row becomes 2 lines: `Transfer from` at +|USD - QBO| (Debit) and
+`Transfer to` at -|USD - QBO| (Credit). The sign of `USD - QBO` and the `Reclass` flag do not
+change the sides.
 
 The new rule applies only when all of these are true. Otherwise the row uses the old accounts
 (W and `Sub Category`; an Expense still credits `Transfer from` first when it is filled):
