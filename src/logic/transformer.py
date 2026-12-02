@@ -190,29 +190,6 @@ def _is_kzdw_case(client_name: str = "") -> bool:
     # TINDERPAY shares KZDW's layout and currency rules; only its prefixes differ.
     return settings.is_kzdw_family(client_name)
 
-
-# KZO TH only (agreed with the TH team on 2026-12-02): from 23 Nov 2026 the TH COY sheet fills
-# 'Transfer from' and 'Transfer to' on Expense and Journal rows, and those two columns replace
-# W ('If Journal/Expense method: Another records') and Sub Category:
-#   Expense:            Credit Transfer from, Debit Transfer to.
-#   Journal, any sign:  Debit Transfer from, Credit Transfer to. Deposit: Debit Payment Gateway
-#                       (Transfer from) / Credit Deposit (Transfer to). Withdrawal: Debit
-#                       Withdrawal (Transfer from) / Credit Payment Gateway (Transfer to).
-# Other KZO countries, KZO Sports, older rows and rows with either column blank keep W and
-# Sub Category.
-KZO_TH_TRANSFER_COLS_START = pd.Timestamp("2026-11-23")
-
-
-def _kzo_th_transfer_cols_rows(df: pd.DataFrame, country: str, client_name: str) -> np.ndarray:
-    """Positional mask of rows that post from Transfer from / Transfer to (see above)."""
-    if str(client_name).strip().upper() != "KZO" or str(country).strip().upper() != "TH":
-        return np.zeros(len(df), dtype=bool)
-    if not {COL_DATE, COL_TR_FROM, COL_TR_TO}.issubset(df.columns):
-        return np.zeros(len(df), dtype=bool)
-    dates = pd.to_datetime(df[COL_DATE], errors="coerce")
-    filled = ~df[COL_TR_FROM].apply(_is_blank) & ~df[COL_TR_TO].apply(_is_blank)
-    return ((dates >= KZO_TH_TRANSFER_COLS_START) & filled).to_numpy(dtype=bool)
-
 def _should_check_currency_transfer_only(client_name: str = "") -> bool:
     """
     Workspaces where currency validation should run only for Transfer,
@@ -437,7 +414,7 @@ class TransformResult:
 # ==========================================
 # 1. PROCESS JOURNALS
 # ==========================================
-def process_journals(df: pd.DataFrame, start_no: int, qbo_mappings: Dict[str, dict], existing_ids: Dict[int, str] = None, client_name: str = "", country: str = "") -> tuple[pd.DataFrame, int]:
+def process_journals(df: pd.DataFrame, start_no: int, qbo_mappings: Dict[str, dict], existing_ids: Dict[int, str] = None, client_name: str = "") -> tuple[pd.DataFrame, int]:
     print(f"\n--- DEBUG: Processing JOURNALS (Input Rows: {len(df)}) ---")
     SPECIAL_CASE = 'Reclass'
     
@@ -739,10 +716,6 @@ def process_journals(df: pd.DataFrame, start_no: int, qbo_mappings: Dict[str, di
 
             processed_std = pd.concat([neg_line, pos_line], ignore_index=True)
         else:
-            # KZO TH from 23 Nov 2026: Transfer from is always the debit line and Transfer to
-            # always the credit line, whatever the sign of USD - QBO (or the Reclass flag).
-            th_rows = _kzo_th_transfer_cols_rows(df_std, country, client_name)
-
             deb = df_std.copy()
             deb["Amount"] = safe_to_float(deb[COL_USD]) * -1
 
@@ -750,9 +723,6 @@ def process_journals(df: pd.DataFrame, start_no: int, qbo_mappings: Dict[str, di
                 deb = deb.rename(columns={COL_ITEM_DESC: "Memo", COL_CO: "Location"})
                 # Strictly use 'Sub Category' for the debit side, ignoring 'From Account'
                 deb["Account"] = deb.get(COL_TYPE, "")
-                if th_rows.any():
-                    deb["Account"] = np.where(th_rows, deb[COL_TR_FROM], deb["Account"])
-                    deb["Amount"] = np.where(th_rows, deb["Amount"].abs(), deb["Amount"])
             else:
                 deb = deb.rename(columns={COL_ITEM_DESC: "Memo", COL_BANK: "Account", COL_CO: "Location"})
                 # Fallback for old layouts where debit account sits in Type.
@@ -774,9 +744,6 @@ def process_journals(df: pd.DataFrame, start_no: int, qbo_mappings: Dict[str, di
                 cred = cred.rename(columns={COL_ITEM_DESC: "Memo", COL_CO: "Location"})
                 # Strictly use 'If Journal/Expense Method' for the credit side
                 cred["Account"] = cred.get(COL_ACC_CR, "")
-                if th_rows.any():
-                    cred["Account"] = np.where(th_rows, cred[COL_TR_TO], cred["Account"])
-                    cred["Amount"] = np.where(th_rows, -cred["Amount"].abs(), cred["Amount"])
             else:
                 cred = cred.rename(columns={COL_ITEM_DESC: "Memo", COL_ACC_CR: "Account", COL_CO: "Location"})
             # Fill NA locations with raw CO value
@@ -1051,13 +1018,7 @@ def process_expenses(df: pd.DataFrame, country: str,
         d["Account (Cr)"] = d["Account (Cr)"].fillna(fallback_vals)
     else:
         d["Account (Cr)"] = d[COL_ACC_CR]
-
-    # KZO TH from 23 Nov 2026: Transfer to replaces Sub Category as the expense account (Dr).
-    # Account (Cr) above already reads Transfer from first, and these rows always have it.
-    th_rows = _kzo_th_transfer_cols_rows(d, country, client_name)
-    if th_rows.any():
-        d[COL_TYPE] = np.where(th_rows, d[COL_TR_TO], d.get(COL_TYPE, ""))
-
+    
     d["Expense Line Amount"] = safe_to_float(d[COL_USD]) * -1
     d["Payment Date"] = pd.to_datetime(d[COL_DATE], errors="coerce")
 
@@ -1338,7 +1299,7 @@ def transform_raw(raw_df: pd.DataFrame, country: str,
         df[COL_USD] = pd.to_numeric(df[COL_USD], errors="coerce").fillna(0.0)
         df = df[~df[COL_USD].isna()]
 
-    final_jv, new_jv_no = process_journals(df, last_jv, qbo_mappings, existing_ids.get('journals') if existing_ids else None, client_name=client_name, country=country)
+    final_jv, new_jv_no = process_journals(df, last_jv, qbo_mappings, existing_ids.get('journals') if existing_ids else None, client_name=client_name)
     final_exp, new_exp_no = process_expenses(df, country, last_exp, qbo_mappings, existing_ids.get('expenses') if existing_ids else None, client_name=client_name)
     final_tr, new_tr_no = process_transfers(df, country, last_tr, qbo_mappings, existing_ids.get('transfers') if existing_ids else None, client_name=client_name)
 
