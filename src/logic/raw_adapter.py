@@ -500,6 +500,9 @@ def read_s5_raw_df(gs, source_url: str, raw_tab_name: str, client_name: str = "S
 # First day read from S5's 'Transactions' tab. Earlier days were posted from the old
 # 'Transaction Records (NEW)' tab (README 'S5 Transactions tab').
 S5_TRANSACTIONS_START = pd.Timestamp("2026-11-16")
+# From this day the row id is the YYYYMMDD#### No the sheet's AQ formula gives
+# (src/logic/s5_row_no.py, README 'S5 row No'). 16-30 Nov 2026 keep the Txn ID.
+S5_NO_START = pd.Timestamp("2026-12-01")
 
 
 def _s5_serial_or_text_dates(values: pd.Series) -> pd.Series:
@@ -588,10 +591,13 @@ def _standardize_s5(
     transfer_to_filled = transfer_to_filled.where(transfer_to_filled != "", bank_vals)
 
     if is_transactions_tab:
-        # The row id is the Txn ID: typed, unique, only grows, so a sort keeps it and a
-        # back-dated row still lands above the checkpoint. Column AQ ('No') is not needed.
-        # Rows dated before S5_TRANSACTIONS_START were posted from the old tab: they get no id
-        # (0), so they are never selected.
+        # Row id by Payment Date (README 'S5 Transactions tab' and 'S5 row No'):
+        #   before 16 Nov 2026: 0, never selected (posted from the old tab);
+        #   16-30 Nov 2026: the Txn ID (Nov is closed on these ids);
+        #   from 1 Dec 2026: column AQ ('No'), YYYYMMDD + count within the date, by formula.
+        #   The Txn ID is kept equal to the sheet row, so an inserted row renumbers every row
+        #   below it; in AQ only the later rows of that date move (held at step 10d).
+        #   An empty AQ gives 0: never selected.
         no_series = pd.to_numeric(col_or_empty(_find_col(df, ["Txn ID"])), errors="coerce")
         if no_series.fillna(0).eq(0).all():
             # Numbering rows by position (the old tab's fallback below) would re-post Nov 1-15.
@@ -600,7 +606,9 @@ def _standardize_s5(
                 "Check the header and the Txn ID column (README 'S5 Transactions tab')."
             )
         dates = _s5_serial_or_text_dates(col_or_empty(date_col))
+        aq_nos = pd.to_numeric(col_or_empty(no_col), errors="coerce").fillna(0)
         no_series = no_series.where(dates >= S5_TRANSACTIONS_START, 0)
+        no_series = no_series.where(~(dates >= S5_NO_START), aq_nos)
     else:
         no_series = pd.to_numeric(col_or_empty(no_col), errors="coerce")
         if no_series.fillna(0).eq(0).all():

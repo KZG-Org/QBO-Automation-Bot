@@ -153,7 +153,9 @@ Consequences worth knowing:
   will never be rebuilt. If you delete Transform rows, lower `Last Processed Row` to the highest
   `No` you kept, then re-run. The raw-vs-transform reconciliation ("possibly skipped rows") is
   what catches this case. KZO is the exception: it re-creates a deleted row whose raw row is
-  still ready (see [below](#kzo-ready-rows-below-the-checkpoint-are-still-picked-up)).
+  still ready (see [below](#kzo-ready-rows-below-the-checkpoint-are-still-picked-up)). So does S5
+  for rows dated from 1 Dec 2026 (see [S5 row No](#s5-row-no-from-1-dec-2026)): to drop one for
+  good, clear its QBO Import.
 
 #### ERROR retries: the old rows must be gone before the rebuild
 
@@ -378,7 +380,7 @@ columns keep their names, AK:AQ:
 | AN | `Transfer from` | account the money leaves (credit) |
 | AO | `Transfer to` | account the money goes to (debit) |
 | AP | `Currency` | not used (S5 posts USD) |
-| AQ | `No` | **not used** (the row id is `Txn ID`, column A) |
+| AQ | `No` | row id from 1 Dec 2026, by formula (see [S5 row No](#s5-row-no-from-1-dec-2026)); not read before 1 Dec |
 
 Other columns: `Payment Date` is the posting date, `Market / Entity` is CO, `Description` is
 the memo, and `Sub-category` is the account the old `Type` column held. The new `Type` column
@@ -391,10 +393,9 @@ from`) always decreases and AO (`Transfer to`) always increases, whatever sign t
   from `Payment/banking` to `S5 Card - 8574` posts card +4.13, Payment/banking -4.13.
 - **Expenses**: AN is the paying bank and `Sub-category` the expense account; the line is |AL|.
 
-Row id. The bot uses **`Txn ID`** (column A) as the row's `No` (Txn 5705 -> `No` 5705). Column
-AQ is not read and needs no formula. `Txn ID` is typed, unique and only grows, so a row keeps its
-id when rows are sorted, and a back-dated row still lands above the checkpoint. Txn IDs follow
-the order rows were added, not the date (Txn 5660 is an Aug 2026 row added later).
+Row id, 16-30 Nov 2026. The bot uses **`Txn ID`** (column A) as the row's `No` (Txn 5705 ->
+`No` 5705). Nov 2026 is closed on these ids. From 1 Dec 2026 the row id is the `No` in column AQ
+instead: see [S5 row No](#s5-row-no-from-1-dec-2026), which also says why.
 
 Use the new tab only on control rows whose Transform file holds new-tab rows (row 12 and later
 months). The bot never lowers an S5 `Last Processed Row` below the highest `No` in the row's
@@ -414,10 +415,95 @@ for the first run; move it forward each week), `Transform File` blank (the bot c
 tab for 1-15 Nov. A `Month` of 2026-11-16 still reads from the 1st; the 16 Nov start comes from
 `S5_TRANSACTIONS_START`.
 
-Late rows. A row whose QBO columns are filled after a later row was already transformed sits
-below the checkpoint. Put its `No` (its Txn ID) in `Pending Amount Nos` in the same
-run in which its QBO Import is filled: the run picks it up. A `No` whose row still has no QBO
-Import is cleared from the cell at the end of the run.
+Late rows, 16-30 Nov. A row whose QBO columns are filled after a later row was already
+transformed sits below the checkpoint. Put its `No` (its Txn ID) in `Pending Amount Nos` in the
+same run in which its QBO Import is filled: the run picks it up. A `No` whose row still has no QBO
+Import is cleared from the cell at the end of the run. From 1 Dec 2026 the bot picks such rows up
+by itself (next section).
+
+### S5 row No (from 1 Dec 2026)
+
+Why. The team keeps `Txn ID` equal to the sheet row number minus 1. A row inserted in the
+middle therefore renumbers every row below it, and the Transform file's `No`s point at other
+rows. On 11 Dec 2026, 71 of the Nov Transform file's `No`s no longer matched their raw row (Nov
+was left as it is). In Dec, the 400,000 row Txn 6394 (`S5-JV0292`) was split after it was synced
+into 127,415.74 (Txn 6394) and a new row of 272,584.26 (Txn 6395).
+
+Rule. For rows with a `Payment Date` on or after **1 Dec 2026** (`S5_NO_START` in
+`src/logic/raw_adapter.py`), the row id is column **AQ (`No`)**, filled by this formula in
+**AQ6333**, the first Dec row of the `Transactions` tab (AQ6333 down must be empty; starting
+there keeps the count small, as KZDW's formula does from row 1140):
+
+```
+=ARRAYFORMULA(
+  LET(
+    rngT, AK6333:AK,
+    rngC, C6333:C,
+    run_cnt, COUNTIFS(rngC, rngC, ROW(rngC), "<=" & ROW(rngC)),
+    IF(
+      (rngT = "") + (rngC < DATE(2026, 12, 1)),
+      "",
+      VALUE(TEXT(rngC, "yyyymmdd")) * 10000 + run_cnt
+    )
+  )
+)
+```
+
+`No` = Payment Date (C) as YYYYMMDD, then the row's count within that date, top to bottom:
+`202612030004` is the 4th row dated 3 Dec 2026. A row with an empty `QBO Import` (AK) shows no
+`No`, but the count includes it, so filling AK later gives that row its `No` without moving any
+other. The bot only reads AQ. Rows before 1 Dec get no `No` from AQ (16-30 Nov keep the `Txn ID`). Control rows whose `Month` starts on or after 1 Dec
+2026 use it (row 14 onward).
+
+For the team:
+
+- **Add new rows at the bottom of the tab**, whatever their date. Their count comes after every
+  row already there, so no other `No` moves.
+- **Do not insert rows in the middle or delete rows** from 1 Dec. That renumbers the later rows
+  of the same date. To drop a row that is not posted yet, clear its `QBO Import` (the count still
+  includes it, so no other `No` moves). A posted row also needs QBO and its Transform row fixed.
+- **Moving a posted row's Payment Date into another month posts it again** in that month (the
+  Txn ID rule did the same for a new month). Fix QBO by hand if that happens.
+- **Do not type or paste over AQ.** A value there breaks the formula (`#REF!`).
+
+What the bot does:
+
+- **Late and back-dated rows are picked up.** A ready row (QBO Import + amount) whose `No` is at
+  or below `Last Processed Row` and is not in the Transform file is transformed (step 10d,
+  counted as `Missed` in the Step 10 log). `Pending Amount Nos` is not needed for these rows: a
+  zero-amount row is picked up the same way once its amount is filled.
+- **A date whose `No`s moved is held.** Before selecting, the bot compares every transformed `No`
+  with raw (largest absolute amount per `No`, 0.05 tolerance, the reconciler's rule). When one
+  shows another amount or is gone, nothing of that date is transformed (new, missed, pending or
+  ERROR-retry rows) and `Pending Nos Note` says, for example:
+
+  ```
+  held 03 Dec 2026 (3 row(s) waiting: 202612030007, 202612030010, 202612030013): No 202612030004 no longer shows its Transform amount in raw. If a row was inserted or deleted on that date, move the new row below that date's last row (or put the deleted row back) so the Nos return. If a posted row was changed, make QBO and the Transform row match it. Then run Transform again
+  ```
+
+  Other dates go ahead. A row changed after it was transformed holds its date the same way:
+  on 11 Dec 2026 that is 6 Dec (`S5-JV0292`, 400,000 in QBO, 127,415.74 in raw). The check
+  misses one case: a row inserted into a run of rows that all have the same amount, with that
+  same amount.
+
+Transform stops (`Transform` = `ERROR`, the reason in `Transform Note`) before anything is
+written when:
+
+| Case | Note says | Fix |
+|---|---|---|
+| The Transform file still holds Txn-ID `No`s | `the Transform file holds Nos from before the AQ No` | relabel its `No` column first |
+| Two rows show the same `No` | `No 202612030004 is on rows 6371 and 6390` | a value sits over the formula: clear those AQ cells |
+| AQ shows something else (text, an error, a short number, a date that does not exist) | `row 6371 shows '5'` | check the Payment Date and the formula |
+| A row dated from 1 Dec has a `QBO Import` but AQ is empty | `rows 6371 have a QBO Import but no No` | the formula in AQ6333 is missing or typed over: put it back |
+
+Then set Transform to READY again. Code: `src/logic/s5_row_no.py` (`check_s5_row_nos` at step 6b
+of `run_ingestion.py`; `s5_missed_nos`, `s5_held_days` at step 10d). The `Pending Nos Note`
+column is added to the S5 control sheet on the first run that needs it.
+
+Dec 2026 switch (11 Dec 2026). The formula was put in AQ6333, the 61 rows of the Dec Transform file
+(control row 14) were relabelled from Txn ID to the AQ `No` (only the `No` cells; nothing was
+deleted, QBO was not touched), and row 14's `Last Processed Row` went from 6394 to 202612060001.
+Script and backup: `s5_dec_no/` on the operator's machine (outside git).
 
 ### KZO: blank header cells in the country tabs
 

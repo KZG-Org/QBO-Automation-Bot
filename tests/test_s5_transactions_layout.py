@@ -119,6 +119,25 @@ class S5TransactionsLayoutTests(unittest.TestCase):
         self.assertEqual(std.loc["Aug fees", "No"], 0)
         self.assertEqual(std.loc["Staff birthday", "No"], 5628)
 
+    def test_from_1_dec_2026_the_no_is_column_aq_not_the_txn_id(self):
+        # README 'S5 row No': Txn IDs are refilled when a row is inserted, so from 1 Dec the
+        # row id is the fixed YYYYMMDD#### the bot typed into AQ. 16-30 Nov keep the Txn ID.
+        dec1, nov30 = _row(6332, 46357, "Journal", "Misc", "Payment/banking", "Interest", -11.15,
+                           "S5 Card - 8574", "Payment/banking", "S5 Card - 8574"), \
+            _row(6331, 46356, "Expenses", "Infra", "Softwares", "Nov 30 licence", 10,
+                 "S5 CC Card - 1981", "S5 CC Card - 1981", "Softwares")
+        dec1[42] = 202612010001
+        nov30[42] = 202612019999  # AQ is not read before 1 Dec
+        dec2 = _row(6333, 46358, "Expenses", "Infra", "Softwares", "Not numbered yet", 5,
+                    "S5 CC Card - 1981", "S5 CC Card - 1981", "Softwares")
+        grid = _grid() + [dec1, nov30, dec2]
+        raw = pd.DataFrame(grid[1:], columns=grid[0])
+        std = standardize_raw_df(raw, "S5", "2026-12-01").set_index("Item Description")
+        self.assertEqual(std.loc["Interest", "No"], 202612010001)
+        self.assertEqual(std.loc["Nov 30 licence", "No"], 6331)
+        self.assertEqual(std.loc["Not numbered yet", "No"], 0)  # waits for the bot to number it
+        self.assertEqual(std.loc["Staff birthday", "No"], 5628)
+
     def test_missing_txn_ids_stop_instead_of_numbering_rows(self):
         # Numbering rows 1, 2, 3 (the old tab's fallback) would re-post Nov 1-15.
         grid = _grid()

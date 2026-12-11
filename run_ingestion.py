@@ -24,8 +24,11 @@ from src.connectors.qbo_client import QBOClient
 from src.logic.syncing import QBOSync
 from src.logic.transformer import transform_raw, _build_id_prefixes
 from src.utils.logger import setup_logger
-from src.logic.raw_adapter import standardize_raw_df, read_s5_raw_df, RAW_STANDARD_COLUMNS
+from src.logic.raw_adapter import standardize_raw_df, read_s5_raw_df, RAW_STANDARD_COLUMNS, S5_NO_START
 from src.logic.no_column_check import check_raw_no_column
+from src.logic.s5_row_no import (
+    check_s5_row_nos, is_s5_transactions_tab, s5_held_days, s5_held_note, s5_missed_nos, s5_no_day,
+)
 from src.logic.month_end import (
     MonthEndInputError,
     STATUS_HEADER,
@@ -883,7 +886,9 @@ def _process_client_control_sheet(
         any(x in client_name.lower() for x in ("kzp", "s5", "umber"))
         or settings.is_kzdw_family(client_name)
     )
-    if is_kzo_client and settings.CTRL_COL_PENDING_NOS_NOTE not in ctrl_df.columns:
+    is_s5_client = "s5" in client_name.lower()
+    # S5 writes its held-date notes there too (README 'S5 row No').
+    if (is_kzo_client or is_s5_client) and settings.CTRL_COL_PENDING_NOS_NOTE not in ctrl_df.columns:
         new_col_idx = len(ctrl_df.columns) + 1
         gs.update_cell(control_sheet_id, settings.CONTROL_TAB_NAME, 1, new_col_idx, settings.CTRL_COL_PENDING_NOS_NOTE)
         ctrl_df[settings.CTRL_COL_PENDING_NOS_NOTE] = ""
@@ -1058,6 +1063,18 @@ def _process_client_control_sheet(
             # 6a. A broken 'No' column (blocked ARRAYFORMULA/SEQUENCE, or #REF! rows) would
             #     make every affected row silently look unnumbered. Stop and say what to fix.
             no_column_problem = check_raw_no_column(gs, source_url, raw_tab_name, raw_df, client_name, country)
+
+            # 6b. S5 'Transactions' tab, control rows starting on or after 1 Dec 2026: the row id
+            #     is the YYYYMMDD#### No the sheet's AQ formula gives (16-30 Nov keep Txn IDs).
+            #     Stop on a Transform file still on Txn IDs, or a pasted / wrong AQ value
+            #     (README 'S5 row No'). Dates whose Nos moved are held at step 10d.
+            s5_row_start, _ = get_month_date_range(raw_month, last_month_date)
+            s5_aq_nos = (
+                is_s5_client and is_s5_transactions_tab(raw_df)
+                and s5_row_start is not None and s5_row_start >= S5_NO_START
+            )
+            if not no_column_problem and s5_aq_nos:
+                no_column_problem = check_s5_row_nos(raw_df, transformed_nos)
             if no_column_problem:
                 logger.warning(f"   ⛔ [{client_name}] Row {row_num}: {no_column_problem}")
                 if settings.CTRL_COL_TRANSFORM_NOTE not in ctrl_df.columns:
@@ -1118,10 +1135,12 @@ def _process_client_control_sheet(
                 if col in raw_df.columns:
                     raw_df[col] = pd.to_numeric(raw_df[col], errors="coerce").fillna(0)
 
-            # 8b. KZO: raw amount per No for the renumbered-date check (10d), taken before the
-            #     Exclude filter so a row excluded after it was transformed still compares.
+            # 8b. KZO and S5 (AQ Nos): raw amount per No for the renumbered-date check (10d),
+            #     taken before the Exclude filter so a row excluded after it was transformed
+            #     still compares.
             raw_amounts_by_no = (
-                _abs_amounts_by_no(raw_df["No"], raw_df["USD - QBO"]) if is_kzo_client else {}
+                _abs_amounts_by_no(raw_df["No"], raw_df["USD - QBO"])
+                if (is_kzo_client or s5_aq_nos) else {}
             )
 
             # 9. Exclude Rows
@@ -1202,8 +1221,8 @@ def _process_client_control_sheet(
                 method_non_blank
             ].copy()
 
-            # 10d. KZO ONLY: ready rows the checkpoint already passed but the Transform file
-            #      never received. KZO's No starts with the date, so transforming a later date
+            # 10d. KZO, and S5 from 1 Dec 2026: ready rows the checkpoint already passed but
+            #      the Transform file never received. KZO's No starts with the date, so transforming a later date
             #      first leaves every earlier row that gets its method afterwards below the
             #      checkpoint (TH Sep 2026). Rows on a date that looks renumbered are held and
             #      named in the note instead, so a shifted No cannot post a row twice.
@@ -1224,6 +1243,43 @@ def _process_client_control_sheet(
                 if held:
                     held_count = sum(len(nos) for _, nos in held.values())
                     held_note = _kzo_held_note(held)
+                    logger.warning(f"   ⚠️ [{client_name}] Step 10d: {held_note}")
+                    pending_nos_note = (
+                        f"{pending_nos_note}; {held_note}" if pending_nos_note else held_note
+                    )
+            elif s5_aq_nos:
+                # S5 from 1 Dec 2026 (AQ Nos): the same pickup. A date is held when one of its
+                # transformed Nos no longer shows its Transform amount in raw: a row inserted or
+                # deleted on that date moved the Nos after it, so a "new" or "missed" No there
+                # can be a row already transformed. Every selection of a held date waits.
+                retry_no_set = set(retry_nos)
+                missed_nos = s5_missed_nos(
+                    ready_nos={int(x) for x in ready_df["No"].tolist()} - previous_pending_nos,
+                    last_processed=last_processed,
+                    transformed_nos=transformed_nos,
+                )
+                missed_df = ready_df[ready_df["No"].isin(missed_nos)].copy()
+                held_days = s5_held_days(
+                    {n: amt for n, amt in transform_amounts.items() if n not in retry_no_set},
+                    raw_amounts_by_no,
+                )
+                if held_days:
+                    kept_back: dict[int, set[int]] = {}
+
+                    def _release(df: pd.DataFrame) -> pd.DataFrame:
+                        days = df["No"].astype("int64").map(s5_no_day)
+                        on_hold = days.isin(set(held_days))
+                        for no_val in df.loc[on_hold, "No"].astype("int64"):
+                            kept_back.setdefault(s5_no_day(no_val), set()).add(int(no_val))
+                        return df[~on_hold].copy()
+
+                    held_count = int(
+                        missed_df["No"].astype("int64").map(s5_no_day).isin(set(held_days)).sum()
+                    )
+                    new_df, late_filled_df, retry_df, missed_df = (
+                        _release(new_df), _release(late_filled_df), _release(retry_df), _release(missed_df)
+                    )
+                    held_note = s5_held_note(held_days, kept_back)
                     logger.warning(f"   ⚠️ [{client_name}] Step 10d: {held_note}")
                     pending_nos_note = (
                         f"{pending_nos_note}; {held_note}" if pending_nos_note else held_note
