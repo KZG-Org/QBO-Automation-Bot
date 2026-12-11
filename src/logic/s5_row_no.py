@@ -119,7 +119,7 @@ def check_s5_row_nos(raw_df: pd.DataFrame, transformed_nos: set[int]) -> str | N
     if unnumbered:
         problems.append(
             f"rows {_listed(unnumbered)} have a QBO Import but no No in column AQ, so they would never "
-            f"be posted. Check the formula in AQ6333 (README 'S5 row No')"
+            f"be posted. Check the formula in AQ2 (README 'S5 row No')"
         )
     dups = sorted((no, rows) for no, rows in rows_by_no.items() if len(rows) > 1)
     if dups:

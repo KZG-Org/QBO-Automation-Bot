@@ -431,23 +431,26 @@ into 127,415.74 (Txn 6394) and a new row of 272,584.26 (Txn 6395).
 
 Rule. For rows with a `Payment Date` on or after **1 Dec 2026** (`S5_NO_START` in
 `src/logic/raw_adapter.py`), the row id is column **AQ (`No`)**, filled by this formula in
-**AQ6333**, the first Dec row of the `Transactions` tab (AQ6333 down must be empty; starting
-there keeps the count small, as KZDW's formula does from row 1140):
+**AQ2** of the `Transactions` tab (AQ2 down must be empty):
 
 ```
 =ARRAYFORMULA(
   LET(
-    rngT, AK6333:AK,
-    rngC, C6333:C,
+    rngT, AK2:AK,
+    rngC, C2:C,
     run_cnt, COUNTIFS(rngC, rngC, ROW(rngC), "<=" & ROW(rngC)),
     IF(
-      (rngT = "") + (rngC < DATE(2026, 12, 1)),
+      (rngT = "") + (rngC = "") + (rngC < DATE(2026, 12, 1)),
       "",
-      VALUE(TEXT(rngC, "yyyymmdd")) * 10000 + run_cnt
+      VALUE(TEXT(rngC, "yyyymmdd") & TEXT(run_cnt, "0000"))
     )
   )
 )
 ```
+
+If the sheet gets slow, the same formula can start at the first Dec row instead: clear AQ2, put
+it in AQ6333 with `AK6333:AK` and `C6333:C`. No row above 6333 is dated December, so every `No`
+stays the same.
 
 `No` = Payment Date (C) as YYYYMMDD, then the row's count within that date, top to bottom:
 `202612030004` is the 4th row dated 3 Dec 2026. A row with an empty `QBO Import` (AK) shows no
@@ -494,13 +497,13 @@ written when:
 | The Transform file still holds Txn-ID `No`s | `the Transform file holds Nos from before the AQ No` | relabel its `No` column first |
 | Two rows show the same `No` | `No 202612030004 is on rows 6371 and 6390` | a value sits over the formula: clear those AQ cells |
 | AQ shows something else (text, an error, a short number, a date that does not exist) | `row 6371 shows '5'` | check the Payment Date and the formula |
-| A row dated from 1 Dec has a `QBO Import` but AQ is empty | `rows 6371 have a QBO Import but no No` | the formula in AQ6333 is missing or typed over: put it back |
+| A row dated from 1 Dec has a `QBO Import` but AQ is empty | `rows 6371 have a QBO Import but no No` | the formula in AQ2 is missing or typed over: put it back |
 
 Then set Transform to READY again. Code: `src/logic/s5_row_no.py` (`check_s5_row_nos` at step 6b
 of `run_ingestion.py`; `s5_missed_nos`, `s5_held_days` at step 10d). The `Pending Nos Note`
 column is added to the S5 control sheet on the first run that needs it.
 
-Dec 2026 switch (11 Dec 2026). The formula was put in AQ6333, the 61 rows of the Dec Transform file
+Dec 2026 switch (11 Dec 2026). The formula was put in AQ2, the 61 rows of the Dec Transform file
 (control row 14) were relabelled from Txn ID to the AQ `No` (only the `No` cells; nothing was
 deleted, QBO was not touched), and row 14's `Last Processed Row` went from 6394 to 202612060001.
 Script and backup: `s5_dec_no/` on the operator's machine (outside git).
